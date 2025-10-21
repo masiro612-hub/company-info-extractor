@@ -5,6 +5,8 @@ import { publicProcedure, router, protectedProcedure } from "./_core/trpc";
 import { z } from "zod";
 import * as db from "./db";
 import { invokeLLM } from "./_core/llm";
+import axios from "axios";
+import * as cheerio from "cheerio";
 
 export const appRouter = router({
   system: systemRouter,
@@ -25,25 +27,46 @@ export const appRouter = router({
     extract: protectedProcedure
       .input(z.object({ url: z.string().url() }))
       .mutation(async ({ ctx, input }) => {
+        // ホームページの内容を取得
+        let htmlContent = "";
+        try {
+          const response = await axios.get(input.url, {
+            timeout: 10000,
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            },
+          });
+          htmlContent = response.data;
+        } catch (error) {
+          throw new Error("ホームページの取得に失敗しました");
+        }
+
+        // HTMLからテキストを抽出
+        const $ = cheerio.load(htmlContent);
+        // スクリプトとスタイルを削除
+        $("script").remove();
+        $("style").remove();
+        const textContent = $("body").text().replace(/\s+/g, " ").trim().slice(0, 8000);
+
         // LLMを使用してホームページから情報を抽出
-        const response = await invokeLLM({
+        const llmResponse = await invokeLLM({
           messages: [
             {
               role: "system",
               content: `あなたは会社のホームページから情報を抽出するアシスタントです。
-以下の情報を正確に抽出してください：
+以下の情報を正確に抽出してください:
 1. 会社名
 2. ジャンル(業種)
 3. 住所
 4. 電話番号
 5. Instagram URL
-6. 特徴や押さえておくべきポイント(複数の項目をリスト形式で)
+6. 特徴や押さえておくべきポイント(複数の項目を改行区切りで)
 
 情報が見つからない場合は、そのフィールドをnullにしてください。`,
             },
             {
               role: "user",
-              content: `以下のURLのホームページから情報を抽出してください：${input.url}`,
+              content: `以下のホームページのテキストから情報を抽出してください:\n\n${textContent}`,
             },
           ],
           response_format: {
@@ -68,7 +91,7 @@ export const appRouter = router({
           },
         });
 
-        const content = response.choices[0].message.content;
+        const content = llmResponse.choices[0].message.content;
         const extractedData = JSON.parse(typeof content === "string" ? content : "{}");
 
         // データベースに保存
