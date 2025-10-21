@@ -77,12 +77,30 @@ export const appRouter = router({
               schema: {
                 type: "object",
                 properties: {
-                  companyName: { type: ["string", "null"], description: "会社名" },
-                  genre: { type: ["string", "null"], description: "ジャンル(業種)" },
-                  address: { type: ["string", "null"], description: "住所" },
-                  phone: { type: ["string", "null"], description: "電話番号" },
-                  instagram: { type: ["string", "null"], description: "Instagram URL" },
-                  keyPoints: { type: ["string", "null"], description: "特徴や押さえておくべきポイント" },
+                  companyName: { 
+                    type: "string",
+                    description: "会社名。見つからない場合は空文字列を返す"
+                  },
+                  genre: { 
+                    type: "string",
+                    description: "ジャンル(業種)。見つからない場合は空文字列を返す"
+                  },
+                  address: { 
+                    type: "string",
+                    description: "住所。見つからない場合は空文字列を返す"
+                  },
+                  phone: { 
+                    type: "string",
+                    description: "電話番号。見つからない場合は空文字列を返す"
+                  },
+                  instagram: { 
+                    type: "string",
+                    description: "Instagram URL。見つからない場合は空文字列を返す"
+                  },
+                  keyPoints: { 
+                    type: "string",
+                    description: "特徴や押さえておくべきポイント。複数の項目を改行区切りで。見つからない場合は空文字列を返す"
+                  },
                 },
                 required: ["companyName", "genre", "address", "phone", "instagram", "keyPoints"],
                 additionalProperties: false,
@@ -94,15 +112,18 @@ export const appRouter = router({
         const content = llmResponse.choices[0].message.content;
         const extractedData = JSON.parse(typeof content === "string" ? content : "{}");
 
+        // 空文字列をnullに変換
+        const toNullIfEmpty = (value: string) => (value && value.trim() !== "" ? value : null);
+
         // データベースに保存
         const company = await db.createCompany({
           url: input.url,
-          companyName: extractedData.companyName,
-          genre: extractedData.genre,
-          address: extractedData.address,
-          phone: extractedData.phone,
-          instagram: extractedData.instagram,
-          keyPoints: extractedData.keyPoints,
+          companyName: toNullIfEmpty(extractedData.companyName),
+          genre: toNullIfEmpty(extractedData.genre),
+          address: toNullIfEmpty(extractedData.address),
+          phone: toNullIfEmpty(extractedData.phone),
+          instagram: toNullIfEmpty(extractedData.instagram),
+          keyPoints: toNullIfEmpty(extractedData.keyPoints),
           userId: ctx.user.id,
           representative: null,
           media: null,
