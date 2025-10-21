@@ -18,4 +18,25 @@ export const users = mysqlTable("users", {
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
-// TODO: Add your tables here
+// 会社情報テーブル
+export const companies = mysqlTable("companies", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  url: text("url").notNull(),
+  companyName: text("companyName"),
+  representative: text("representative"),
+  media: text("media"),
+  genre: text("genre"),
+  address: text("address"),
+  phone: text("phone"),
+  mobile: text("mobile"),
+  instagram: text("instagram"),
+  doctorsFile: text("doctorsFile"),
+  contactedRepresentative: text("contactedRepresentative"),
+  keyPoints: text("keyPoints"),
+  userId: varchar("userId", { length: 64 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow(),
+});
+
+export type Company = typeof companies.$inferSelect;
+export type InsertCompany = typeof companies.$inferInsert;

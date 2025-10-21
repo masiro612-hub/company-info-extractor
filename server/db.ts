@@ -85,4 +85,57 @@ export async function getUser(id: string) {
   return result.length > 0 ? result[0] : undefined;
 }
 
-// TODO: add feature queries here as your schema grows.
+// 会社情報関連のクエリヘルパー
+import { companies, InsertCompany, Company } from "../drizzle/schema";
+import { nanoid } from "nanoid";
+
+export async function createCompany(data: Omit<InsertCompany, "id">): Promise<Company> {
+  const db = await getDb();
+  if (!db) {
+    throw new Error("Database not available");
+  }
+
+  const id = nanoid();
+  await db.insert(companies).values({ ...data, id });
+  const result = await db.select().from(companies).where(eq(companies.id, id)).limit(1);
+  return result[0];
+}
+
+export async function updateCompany(id: string, data: Partial<InsertCompany>): Promise<Company | undefined> {
+  const db = await getDb();
+  if (!db) {
+    throw new Error("Database not available");
+  }
+
+  await db.update(companies).set(data).where(eq(companies.id, id));
+  const result = await db.select().from(companies).where(eq(companies.id, id)).limit(1);
+  return result.length > 0 ? result[0] : undefined;
+}
+
+export async function getCompany(id: string): Promise<Company | undefined> {
+  const db = await getDb();
+  if (!db) {
+    return undefined;
+  }
+
+  const result = await db.select().from(companies).where(eq(companies.id, id)).limit(1);
+  return result.length > 0 ? result[0] : undefined;
+}
+
+export async function getUserCompanies(userId: string): Promise<Company[]> {
+  const db = await getDb();
+  if (!db) {
+    return [];
+  }
+
+  return await db.select().from(companies).where(eq(companies.userId, userId));
+}
+
+export async function deleteCompany(id: string): Promise<void> {
+  const db = await getDb();
+  if (!db) {
+    throw new Error("Database not available");
+  }
+
+  await db.delete(companies).where(eq(companies.id, id));
+}
