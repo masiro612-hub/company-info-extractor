@@ -180,32 +180,51 @@ export const appRouter = router({
         return { success: true };
       }),
 
-    // 音声データから会社情報を抽出
-    extractFromAudio: protectedProcedure
-      .input(z.object({ audioUrl: z.string() }))
+    // URLと音声データの両方から会社情報を抽出
+    extractCombined: protectedProcedure
+      .input(
+        z.object({
+          url: z.string().optional(),
+          audioUrl: z.string().optional(),
+        })
+      )
       .mutation(async ({ ctx, input }) => {
-        // 音声を文字起こし
-        const transcriptionResult = await transcribeAudio({
-          audioUrl: input.audioUrl,
-          language: "ja",
-          prompt: "電話での会話を文字起こししてください",
-        });
+        let webData = {
+          companyName: "",
+          genre: "",
+          address: "",
+          phone: "",
+          instagram: "",
+          keyPoints: "",
+        };
+        let audioSummary = "";
+        let audioTranscript = "";
 
-        if ("error" in transcriptionResult) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: transcriptionResult.error,
-          });
-        }
+        // URLから情報を抽出
+        if (input.url) {
+          let htmlContent = "";
+          try {
+            const response = await axios.get(input.url, {
+              timeout: 10000,
+              headers: {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+              },
+            });
+            htmlContent = response.data;
+          } catch (error) {
+            throw new Error("ホームページの取得に失敗しました");
+          }
 
-        const transcribedText = transcriptionResult.text;
+          const $ = cheerio.load(htmlContent);
+          $("script").remove();
+          $("style").remove();
+          const textContent = $("body").text().replace(/\s+/g, " ").trim().slice(0, 8000);
 
-        // LLMを使用して文字起こしテキストから情報を抽出
-        const llmResponse = await invokeLLM({
-          messages: [
-            {
-              role: "system",
-              content: `あなたは電話での会話から会社情報を抽出するアシスタントです。
+          const llmResponse = await invokeLLM({
+            messages: [
+              {
+                role: "system",
+                content: `あなたは会社のホームページから情報を抽出するアシスタントです。
 以下の情報を正確に抽出してください:
 1. 会社名
 2. ジャンル(業種)
@@ -215,68 +234,128 @@ export const appRouter = router({
 6. 特徴や押さえておくべきポイント(複数の項目を改行区切りで)
 
 情報が見つからない場合は、そのフィールドを空文字列にしてください。`,
-            },
-            {
-              role: "user",
-              content: `以下の電話での会話から会社情報を抽出してください:\n\n${transcribedText}`,
-            },
-          ],
-          response_format: {
-            type: "json_schema",
-            json_schema: {
-              name: "company_info",
-              strict: true,
-              schema: {
-                type: "object",
-                properties: {
-                  companyName: {
-                    type: "string",
-                    description: "会社名。見つからない場合は空文字列を返す",
+              },
+              {
+                role: "user",
+                content: `以下のホームページのテキストから情報を抽出してください:\n\n${textContent}`,
+              },
+            ],
+            response_format: {
+              type: "json_schema",
+              json_schema: {
+                name: "company_info",
+                strict: true,
+                schema: {
+                  type: "object",
+                  properties: {
+                    companyName: {
+                      type: "string",
+                      description: "会社名。見つからない場合は空文字列を返す",
+                    },
+                    genre: {
+                      type: "string",
+                      description: "ジャンル(業種)。見つからない場合は空文字列を返す",
+                    },
+                    address: {
+                      type: "string",
+                      description: "住所。見つからない場合は空文字列を返す",
+                    },
+                    phone: {
+                      type: "string",
+                      description: "電話番号。見つからない場合は空文字列を返す",
+                    },
+                    instagram: {
+                      type: "string",
+                      description: "Instagram URL。見つからない場合は空文字列を返す",
+                    },
+                    keyPoints: {
+                      type: "string",
+                      description:
+                        "特徴や押さえておくべきポイント。複数の項目を改行区切りで。見つからない場合は空文字列を返す",
+                    },
                   },
-                  genre: {
-                    type: "string",
-                    description: "ジャンル(業種)。見つからない場合は空文字列を返す",
-                  },
-                  address: {
-                    type: "string",
-                    description: "住所。見つからない場合は空文字列を返す",
-                  },
-                  phone: {
-                    type: "string",
-                    description: "電話番号。見つからない場合は空文字列を返す",
-                  },
-                  instagram: {
-                    type: "string",
-                    description: "Instagram URL。見つからない場合は空文字列を返す",
-                  },
-                  keyPoints: {
-                    type: "string",
-                    description:
-                      "特徴や押さえておくべきポイント。複数の項目を改行区切りで。見つからない場合は空文字列を返す",
-                  },
+                  required: ["companyName", "genre", "address", "phone", "instagram", "keyPoints"],
+                  additionalProperties: false,
                 },
-                required: ["companyName", "genre", "address", "phone", "instagram", "keyPoints"],
-                additionalProperties: false,
               },
             },
-          },
-        });
+          });
 
-        const content = llmResponse.choices[0].message.content;
-        const extractedData = JSON.parse(typeof content === "string" ? content : "{}");
+          const content = llmResponse.choices[0].message.content;
+          webData = JSON.parse(typeof content === "string" ? content : "{}");
+        }
+
+        // 音声データから情報を抽出
+        if (input.audioUrl) {
+          const transcriptionResult = await transcribeAudio({
+            audioUrl: input.audioUrl,
+            language: "ja",
+            prompt: "電話での会話を文字起こししてください",
+          });
+
+          if ("error" in transcriptionResult) {
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: transcriptionResult.error,
+            });
+          }
+
+          audioTranscript = transcriptionResult.text;
+
+          // 音声から概要を抽出
+          const summaryResponse = await invokeLLM({
+            messages: [
+              {
+                role: "system",
+                content: `あなたは電話での会話から重要な情報を抽出するアシスタントです。
+以下の項目について箇条書きでまとめてください：
+・雑誌を知ってたかどうか
+・全国誌の話を聞いたことがあるか
+・自分が褒めたポイントと、その時の相手の反応
+・メリットを伝えたかどうかと、その時の相手の反応
+・費用は何を伝えたか
+
+情報がない場合はその項目を省略してください。`,
+              },
+              {
+                role: "user",
+                content: `以下の電話での会話から概要を抽出してください:\n\n${audioTranscript}`,
+              },
+            ],
+          });
+
+          const summaryContent = summaryResponse.choices[0].message.content;
+          audioSummary = typeof summaryContent === "string" ? summaryContent : "";
+        }
 
         // 空文字列をnullに変換
         const toNullIfEmpty = (value: string) => (value && value.trim() !== "" ? value : null);
 
+        // keyPointsを結合
+        let combinedKeyPoints = "";
+        if (webData.keyPoints) {
+          combinedKeyPoints += webData.keyPoints;
+        }
+        if (audioSummary || audioTranscript) {
+          if (combinedKeyPoints) combinedKeyPoints += "\n\n";
+          if (audioSummary) {
+            combinedKeyPoints += `【概要】\n${audioSummary}`;
+          }
+          if (audioTranscript) {
+            if (audioSummary) combinedKeyPoints += "\n\n";
+            combinedKeyPoints += `【通話内容書き起こし】\n${audioTranscript}`;
+          }
+        }
+
         // データベースに保存
         const company = await db.createCompany({
-          url: input.audioUrl,
-          companyName: toNullIfEmpty(extractedData.companyName),
-          genre: toNullIfEmpty(extractedData.genre),
-          address: toNullIfEmpty(extractedData.address),
-          phone: toNullIfEmpty(extractedData.phone),
-          instagram: toNullIfEmpty(extractedData.instagram),
-          keyPoints: toNullIfEmpty(extractedData.keyPoints),
+          url: input.url || "",
+          companyName: toNullIfEmpty(webData.companyName),
+          genre: toNullIfEmpty(webData.genre),
+          address: toNullIfEmpty(webData.address),
+          phone: toNullIfEmpty(webData.phone),
+          instagram: toNullIfEmpty(webData.instagram),
+          keyPoints: toNullIfEmpty(combinedKeyPoints),
           userId: ctx.user.id,
           representative: null,
           media: null,
