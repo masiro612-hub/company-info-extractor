@@ -2,16 +2,22 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { APP_TITLE, getLoginUrl } from "@/const";
 import { trpc } from "@/lib/trpc";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { useLocation } from "wouter";
-import { Loader2 } from "lucide-react";
+import { Loader2, Upload } from "lucide-react";
 import { toast } from "sonner";
 
 export default function Home() {
   const { user, isAuthenticated } = useAuth();
+  const [mode, setMode] = useState<"url" | "audio">("url");
   const [url, setUrl] = useState("");
+  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [, setLocation] = useLocation();
 
   const extractMutation = trpc.company.extract.useMutation({
@@ -24,13 +30,67 @@ export default function Home() {
     },
   });
 
-  const handleExtract = () => {
-    if (!url) {
-      toast.error("URLを入力してください");
-      return;
+  const extractFromAudioMutation = trpc.company.extractFromAudio.useMutation({
+    onSuccess: (data) => {
+      toast.success("会社情報を抽出しました");
+      setLocation(`/company/${data.id}`);
+    },
+    onError: (error) => {
+      toast.error("エラーが発生しました: " + error.message);
+    },
+  });
+
+  const handleExtract = async () => {
+    if (mode === "url") {
+      if (!url) {
+        toast.error("URLを入力してください");
+        return;
+      }
+      extractMutation.mutate({ url });
+    } else {
+      if (!audioFile) {
+        toast.error("音声ファイルを選択してください");
+        return;
+      }
+
+      // 音声ファイルをアップロード
+      setIsUploading(true);
+      try {
+        const formData = new FormData();
+        formData.append("file", audioFile);
+
+        const response = await fetch("/api/upload", {
+          method: "POST",
+          body: formData,
+        });
+
+        if (!response.ok) {
+          throw new Error("ファイルのアップロードに失敗しました");
+        }
+
+        const { url: audioUrl } = await response.json();
+        extractFromAudioMutation.mutate({ audioUrl });
+      } catch (error) {
+        toast.error("ファイルのアップロードに失敗しました");
+      } finally {
+        setIsUploading(false);
+      }
     }
-    extractMutation.mutate({ url });
   };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      // ファイルサイズチェック（16MB）
+      if (file.size > 16 * 1024 * 1024) {
+        toast.error("ファイルサイズは16MB以下にしてください");
+        return;
+      }
+      setAudioFile(file);
+    }
+  };
+
+  const isProcessing = extractMutation.isPending || extractFromAudioMutation.isPending || isUploading;
 
   if (!isAuthenticated) {
     return (
@@ -39,7 +99,7 @@ export default function Home() {
           <CardHeader className="text-center">
             <CardTitle className="text-2xl">{APP_TITLE}</CardTitle>
             <CardDescription>
-              ホームページから会社情報を自動抽出し、Googleカレンダーに反映できるAIアプリです
+              ホームページや音声データから会社情報を自動抽出し、Googleカレンダーに反映できるAIアプリです
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -72,36 +132,109 @@ export default function Home() {
             <CardHeader>
               <CardTitle>会社情報を抽出</CardTitle>
               <CardDescription>
-                ホームページのURLを入力すると、会社名・ジャンル・住所・電話・Instagramなどの情報を自動で抽出します
+                ホームページのURLまたは音声データから、会社名・ジャンル・住所・電話・Instagramなどの情報を自動で抽出します
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex gap-2">
-                <Input
-                  type="url"
-                  placeholder="https://example.com"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !extractMutation.isPending) {
-                      handleExtract();
-                    }
-                  }}
-                  disabled={extractMutation.isPending}
-                />
-                <Button onClick={handleExtract} disabled={extractMutation.isPending}>
-                  {extractMutation.isPending ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      抽出中...
-                    </>
-                  ) : (
-                    "生成"
-                  )}
-                </Button>
-              </div>
+            <CardContent className="space-y-6">
+              <RadioGroup value={mode} onValueChange={(value) => setMode(value as "url" | "audio")}>
+                <div className="flex items-center space-x-2">
+                  <RadioGroupItem value="url" id="url" />
+                  <Label htmlFor="url" className="cursor-pointer">
+                    ホームページURL
+                  </Label>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <RadioGroupItem value="audio" id="audio" />
+                  <Label htmlFor="audio" className="cursor-pointer">
+                    音声データ（電話の録音など）
+                  </Label>
+                </div>
+              </RadioGroup>
+
+              {mode === "url" ? (
+                <div className="space-y-4">
+                  <div className="flex gap-2">
+                    <Input
+                      type="url"
+                      placeholder="https://example.com"
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !isProcessing) {
+                          handleExtract();
+                        }
+                      }}
+                      disabled={isProcessing}
+                    />
+                    <Button onClick={handleExtract} disabled={isProcessing}>
+                      {isProcessing ? (
+                        <>
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          抽出中...
+                        </>
+                      ) : (
+                        "生成"
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="audio/*,.mp3,.wav,.m4a,.webm,.ogg"
+                      onChange={handleFileChange}
+                      className="hidden"
+                    />
+                    {audioFile ? (
+                      <div className="space-y-2">
+                        <p className="text-sm font-medium">{audioFile.name}</p>
+                        <p className="text-xs text-gray-500">
+                          {(audioFile.size / 1024 / 1024).toFixed(2)} MB
+                        </p>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => fileInputRef.current?.click()}
+                          disabled={isProcessing}
+                        >
+                          別のファイルを選択
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <Upload className="mx-auto h-12 w-12 text-gray-400" />
+                        <p className="text-sm text-gray-600">音声ファイルをアップロード</p>
+                        <Button
+                          variant="outline"
+                          onClick={() => fileInputRef.current?.click()}
+                          disabled={isProcessing}
+                        >
+                          ファイルを選択
+                        </Button>
+                        <p className="text-xs text-gray-500">
+                          対応形式: MP3, WAV, M4A, WebM, OGG（最大16MB）
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                  <Button onClick={handleExtract} disabled={isProcessing || !audioFile} className="w-full">
+                    {isProcessing ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        {isUploading ? "アップロード中..." : "抽出中..."}
+                      </>
+                    ) : (
+                      "生成"
+                    )}
+                  </Button>
+                </div>
+              )}
+
               <p className="text-sm text-gray-500">
-                ※ 情報の抽出には数秒かかる場合があります
+                ※ 情報の抽出には数秒から数十秒かかる場合があります
               </p>
             </CardContent>
           </Card>
@@ -109,7 +242,7 @@ export default function Home() {
           <div className="mt-8 bg-white rounded-lg p-6 shadow-sm">
             <h2 className="text-lg font-semibold mb-4">使い方</h2>
             <ol className="list-decimal list-inside space-y-2 text-gray-700">
-              <li>ホームページのURLを入力します</li>
+              <li>ホームページのURLまたは音声データを選択します</li>
               <li>「生成」ボタンを押すと、AIが自動で会社情報を抽出します</li>
               <li>抽出された情報を確認・編集できます</li>
               <li>日付と時間を設定してGoogleカレンダーに反映できます</li>
