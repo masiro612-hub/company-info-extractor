@@ -287,16 +287,19 @@ export const appRouter = router({
 
         // 音声データから情報を抽出
         if (input.audioUrl) {
+          console.log("[Audio Transcription] Starting transcription for URL:", input.audioUrl);
           const transcriptionResult = await transcribeAudio({
             audioUrl: input.audioUrl,
             language: "ja",
             prompt: "電話での会話を文字起こししてください",
           });
+          console.log("[Audio Transcription] Result:", "error" in transcriptionResult ? transcriptionResult : "Success");
 
           if ("error" in transcriptionResult) {
+            const errorDetails = transcriptionResult.details ? ` - ${transcriptionResult.details}` : "";
             throw new TRPCError({
               code: "BAD_REQUEST",
-              message: transcriptionResult.error,
+              message: `${transcriptionResult.error}${errorDetails}`,
             });
           }
 
@@ -308,14 +311,20 @@ export const appRouter = router({
               {
                 role: "system",
                 content: `あなたは電話での会話から重要な情報を抽出するアシスタントです。
-以下の項目について箇条書きでまとめてください：
+以下の項目について箇条書きでまとめてください。
+
+出力形式：
 ・雑誌を知ってたかどうか
 ・全国誌の話を聞いたことがあるか
 ・自分が褒めたポイントと、その時の相手の反応
 ・メリットを伝えたかどうかと、その時の相手の反応
 ・費用は何を伝えたか
 
-情報がない場合はその項目を省略してください。`,
+注意事項：
+- Markdown記法（**、##など）を使わないでください
+- 「・」で始まる箇条書き形式で出力してください
+- 情報がない場合はその項目を省略してください
+- 簡潔で読みやすい文章にしてください`,
               },
               {
                 role: "user",
