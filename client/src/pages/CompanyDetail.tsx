@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { trpc } from "@/lib/trpc";
-import { Loader2, Calendar, ArrowLeft } from "lucide-react";
+import { Loader2, Calendar, ArrowLeft, Copy, Check } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useLocation, useRoute } from "wouter";
 import { toast } from "sonner";
@@ -47,6 +47,8 @@ export default function CompanyDetail() {
     startTime: "",
     duration: "60",
   });
+
+  const [isCopied, setIsCopied] = useState(false);
 
   useEffect(() => {
     if (company) {
@@ -337,8 +339,48 @@ ${formData.keyPoints || ""}`;
 
           <Card>
             <CardHeader>
-              <CardTitle>フォーマット済みテキスト</CardTitle>
-              <CardDescription>以下の形式でGoogleカレンダーに追加されます</CardDescription>
+              <div className="flex justify-between items-start">
+                <div>
+                  <CardTitle>フォーマット済みテキスト</CardTitle>
+                  <CardDescription>以下の形式でGoogleカレンダーに追加されます</CardDescription>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const formattedText = `【会社名】${formData.companyName || ""}
+【代表者】${formData.representative || ""}
+【媒体】${formData.media || ""}
+【ジャンル】${formData.genre || ""}
+【住所】${formData.address || ""}
+【電話】${formData.phone || ""}
+【携帯】${formData.mobile || ""}
+【URL】${formData.url || ""}
+【Instagram】${formData.instagram || ""}
+【DoctorsFile】${formData.doctorsFile || ""}
+【代表と話せたかどうか】${formData.contactedRepresentative || ""}
+
+＜特徴や押さえておくべきポイント＞
+${formData.keyPoints || ""}`;
+                    navigator.clipboard.writeText(formattedText);
+                    setIsCopied(true);
+                    toast.success("コピーしました");
+                    setTimeout(() => setIsCopied(false), 2000);
+                  }}
+                >
+                  {isCopied ? (
+                    <>
+                      <Check className="mr-2 h-4 w-4" />
+                      コピー済み
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="mr-2 h-4 w-4" />
+                      コピー
+                    </>
+                  )}
+                </Button>
+              </div>
             </CardHeader>
             <CardContent>
               <pre className="bg-gray-50 p-4 rounded-lg text-sm whitespace-pre-wrap">
