@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { trpc } from "@/lib/trpc";
-import { Loader2, Calendar, ArrowLeft, Copy, Check } from "lucide-react";
+import { Loader2, Calendar, ArrowLeft, Copy, Check, Languages } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useLocation, useRoute } from "wouter";
 import { toast } from "sonner";
@@ -49,6 +49,16 @@ export default function CompanyDetail() {
   });
 
   const [isCopied, setIsCopied] = useState(false);
+
+  const convertToKatakanaMutation = trpc.company.convertToKatakana.useMutation({
+    onSuccess: (data) => {
+      setFormData({ ...formData, companyName: data.katakana });
+      toast.success("カタカナに変換しました");
+    },
+    onError: (error) => {
+      toast.error("変換に失敗しました: " + error.message);
+    },
+  });
 
   useEffect(() => {
     if (company) {
@@ -168,11 +178,33 @@ ${formData.keyPoints || ""}`;
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <Label htmlFor="companyName">会社名</Label>
-                  <Input
-                    id="companyName"
-                    value={formData.companyName}
-                    onChange={(e) => setFormData({ ...formData, companyName: e.target.value })}
-                  />
+                  <div className="flex gap-2">
+                    <Input
+                      id="companyName"
+                      value={formData.companyName}
+                      onChange={(e) => setFormData({ ...formData, companyName: e.target.value })}
+                      className="flex-1"
+                    />
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      onClick={() => {
+                        if (!formData.companyName) {
+                          toast.error("会社名を入力してください");
+                          return;
+                        }
+                        convertToKatakanaMutation.mutate({ companyName: formData.companyName });
+                      }}
+                      disabled={convertToKatakanaMutation.isPending}
+                      title="カタカナ予測変換"
+                    >
+                      {convertToKatakanaMutation.isPending ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Languages className="h-4 w-4" />
+                      )}
+                    </Button>
+                  </div>
                 </div>
                 <div>
                   <Label htmlFor="representative">代表者</Label>

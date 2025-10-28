@@ -180,6 +180,27 @@ export const appRouter = router({
         return { success: true };
       }),
 
+    // 会社名をカタカナに変換
+    convertToKatakana: protectedProcedure
+      .input(z.object({ companyName: z.string() }))
+      .mutation(async ({ input }) => {
+        const response = await invokeLLM({
+          messages: [
+            {
+              role: "system",
+              content: "会社名をカタカナに変換してください。株式会社、有限会社などの法人格は省略し、会社名の部分だけをカタカナにしてください。カタカナのみを返してください。",
+            },
+            {
+              role: "user",
+              content: `以下の会社名をカタカナに変換してください：${input.companyName}`,
+            },
+          ],
+        });
+
+        const katakana = response.choices[0].message.content;
+        return { katakana: typeof katakana === "string" ? katakana.trim() : "" };
+      }),
+
     // URLと音声データの両方から会社情報を抽出
     extractCombined: protectedProcedure
       .input(
