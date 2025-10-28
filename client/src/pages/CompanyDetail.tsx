@@ -29,7 +29,7 @@ export default function CompanyDetail() {
 
   const [formData, setFormData] = useState({
     companyName: "",
-    representative: "",
+    representative: "（代表・性別）",
     media: "",
     genre: "",
     address: "",
@@ -54,7 +54,7 @@ export default function CompanyDetail() {
     if (company) {
       setFormData({
         companyName: company.companyName || "",
-        representative: company.representative || "",
+        representative: company.representative || "（代表・性別）",
         media: company.media || "",
         genre: company.genre || "",
         address: company.address || "",
