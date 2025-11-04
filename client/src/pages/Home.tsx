@@ -15,7 +15,7 @@ import { toast } from "sonner";
 export default function Home() {
   const { user, isAuthenticated } = useAuth();
   const [useUrl, setUseUrl] = useState(true);
-  const [useAudio, setUseAudio] = useState(false);
+  const [useAudio, setUseAudio] = useState(true);
   const [useHtmlText, setUseHtmlText] = useState(false);
   const [url, setUrl] = useState("");
   const [htmlText, setHtmlText] = useState("");
