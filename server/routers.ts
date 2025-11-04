@@ -206,6 +206,7 @@ export const appRouter = router({
       .input(
         z.object({
           url: z.string().optional(),
+          htmlText: z.string().optional(),
           audioUrl: z.string().optional(),
         })
       )
@@ -221,29 +222,36 @@ export const appRouter = router({
         let audioSummary = "";
         let audioTranscript = "";
 
-        // URLから情報を抽出
-        if (input.url) {
+        // URLまたはHTMLテキストから情報を抽出
+        if (input.url || input.htmlText) {
           let htmlContent = "";
-          try {
-            const response = await axios.get(input.url, {
-              timeout: 30000,
-              headers: {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-                "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
-                "Accept-Encoding": "gzip, deflate, br",
-                "Connection": "keep-alive",
-                "Upgrade-Insecure-Requests": "1",
-              },
-              maxRedirects: 5,
-            });
-            htmlContent = response.data;
-          } catch (error: any) {
-            console.error("[Extract] Failed to fetch URL:", error.message);
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message: `ホームページの取得に失敗しました: ${error.message}`,
-            });
+          
+          if (input.htmlText) {
+            // HTMLテキストが直接提供された場合
+            htmlContent = input.htmlText;
+          } else if (input.url) {
+            // URLから取得
+            try {
+              const response = await axios.get(input.url, {
+                timeout: 30000,
+                headers: {
+                  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+                  "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
+                  "Accept-Encoding": "gzip, deflate, br",
+                  "Connection": "keep-alive",
+                  "Upgrade-Insecure-Requests": "1",
+                },
+                maxRedirects: 5,
+              });
+              htmlContent = response.data;
+            } catch (error: any) {
+              console.error("[Extract] Failed to fetch URL:", error.message);
+              throw new TRPCError({
+                code: "BAD_REQUEST",
+                message: `ホームページの取得に失敗しました: ${error.message}。ブラウザでページを開いてHTMLテキストをコピーし、「HTMLテキストを直接入力」オプションをお試しください。`,
+              });
+            }
           }
 
           const $ = cheerio.load(htmlContent);

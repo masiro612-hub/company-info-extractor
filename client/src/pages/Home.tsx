@@ -9,13 +9,16 @@ import { trpc } from "@/lib/trpc";
 import { useState, useRef } from "react";
 import { useLocation } from "wouter";
 import { Loader2, Upload } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 
 export default function Home() {
   const { user, isAuthenticated } = useAuth();
   const [useUrl, setUseUrl] = useState(true);
   const [useAudio, setUseAudio] = useState(false);
+  const [useHtmlText, setUseHtmlText] = useState(false);
   const [url, setUrl] = useState("");
+  const [htmlText, setHtmlText] = useState("");
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -32,13 +35,18 @@ export default function Home() {
   });
 
   const handleExtract = async () => {
-    if (!useUrl && !useAudio) {
-      toast.error("URLまたは音声データを選択してください");
+    if (!useUrl && !useAudio && !useHtmlText) {
+      toast.error("URL、HTMLテキスト、または音声データを選択してください");
       return;
     }
 
     if (useUrl && !url) {
       toast.error("URLを入力してください");
+      return;
+    }
+
+    if (useHtmlText && !htmlText) {
+      toast.error("HTMLテキストを入力してください");
       return;
     }
 
@@ -78,6 +86,7 @@ export default function Home() {
 
     extractMutation.mutate({
       url: useUrl ? url : undefined,
+      htmlText: useHtmlText ? htmlText : undefined,
       audioUrl: audioUrl,
     });
   };
@@ -161,6 +170,32 @@ export default function Home() {
                       onChange={(e) => setUrl(e.target.value)}
                       disabled={isProcessing}
                     />
+                  </div>
+                )}
+
+                <div className="flex items-center space-x-2">
+                  <Checkbox
+                    id="useHtmlText"
+                    checked={useHtmlText}
+                    onCheckedChange={(checked) => setUseHtmlText(checked as boolean)}
+                  />
+                  <Label htmlFor="useHtmlText" className="cursor-pointer font-medium">
+                    HTMLテキストを直接入力（403エラー時の代替手段）
+                  </Label>
+                </div>
+
+                {useHtmlText && (
+                  <div className="ml-6">
+                    <Textarea
+                      placeholder="ブラウザでページを開き、右クリック→「ページのソースを表示」でHTMLをコピーして貼り付けてください"
+                      value={htmlText}
+                      onChange={(e) => setHtmlText(e.target.value)}
+                      disabled={isProcessing}
+                      className="min-h-[200px] font-mono text-xs"
+                    />
+                    <p className="text-xs text-gray-500 mt-2">
+                      ※ URLからの自動取得が403エラーで失敗する場合、この方法をお試しください
+                    </p>
                   </div>
                 )}
 
