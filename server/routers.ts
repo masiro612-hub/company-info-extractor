@@ -206,7 +206,6 @@ export const appRouter = router({
       .input(
         z.object({
           url: z.string().optional(),
-          htmlText: z.string().optional(),
           audioUrl: z.string().optional(),
         })
       )
@@ -222,16 +221,10 @@ export const appRouter = router({
         let audioSummary = "";
         let audioTranscript = "";
 
-        // URLまたはHTMLテキストから情報を抽出
-        if (input.url || input.htmlText) {
+        // URLから情報を抽出
+        if (input.url) {
           let htmlContent = "";
-          
-          if (input.htmlText) {
-            // HTMLテキストが直接提供された場合
-            htmlContent = input.htmlText;
-          } else if (input.url) {
-            // URLから取得
-            try {
+          try {
               const response = await axios.get(input.url, {
                 timeout: 30000,
                 headers: {
@@ -249,10 +242,9 @@ export const appRouter = router({
               console.error("[Extract] Failed to fetch URL:", error.message);
               throw new TRPCError({
                 code: "BAD_REQUEST",
-                message: `ホームページの取得に失敗しました: ${error.message}。ブラウザでページを開いてHTMLテキストをコピーし、「HTMLテキストを直接入力」オプションをお試しください。`,
+                message: `ホームページの取得に失敗しました: ${error.message}`,
               });
             }
-          }
 
           const $ = cheerio.load(htmlContent);
           $("script").remove();
