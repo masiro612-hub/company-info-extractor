@@ -226,14 +226,19 @@ export const appRouter = router({
           let htmlContent = "";
           try {
             const response = await axios.get(input.url, {
-              timeout: 10000,
+              timeout: 30000,
               headers: {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
               },
+              maxRedirects: 5,
             });
             htmlContent = response.data;
-          } catch (error) {
-            throw new Error("ホームページの取得に失敗しました");
+          } catch (error: any) {
+            console.error("[Extract] Failed to fetch URL:", error.message);
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: `ホームページの取得に失敗しました: ${error.message}`,
+            });
           }
 
           const $ = cheerio.load(htmlContent);
@@ -245,20 +250,23 @@ export const appRouter = router({
             messages: [
               {
                 role: "system",
-                content: `あなたは会社のホームページから情報を抽出するアシスタントです。
+                content: `あなたは会社のホームページまたはInstagramページから情報を抽出するアシスタントです。
 以下の情報を正確に抽出してください:
-1. 会社名
+1. 会社名または店舗名
 2. ジャンル(業種)
 3. 住所
 4. 電話番号
 5. Instagram URL
 6. 特徴や押さえておくべきポイント(複数の項目を改行区切りで)
 
-情報が見つからない場合は、そのフィールドを空文字列にしてください。`,
+注意事項:
+- InstagramのURLは、ページ内に記載されているものを抽出してください
+- 入力URLが既にInstagramのURLの場合は、そのURLをinstagramフィールドに記録してください
+- 情報が見つからない場合は、そのフィールドを空文字列にしてください。`,
               },
               {
                 role: "user",
-                content: `以下のホームページのテキストから情報を抽出してください:\n\n${textContent}`,
+                content: `入力URL: ${input.url}\n\n以下のページのテキストから情報を抽出してください:\n\n${textContent}`,
               },
             ],
             response_format: {
