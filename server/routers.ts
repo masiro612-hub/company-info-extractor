@@ -240,9 +240,24 @@ export const appRouter = router({
               htmlContent = response.data;
             } catch (error: any) {
               console.error("[Extract] Failed to fetch URL:", error.message);
+              // エラーの種類によって分かりやすいメッセージを返す
+              let userMessage = "ホームページの読み込みに失敗しました。";
+              
+              if (error.response?.status === 403) {
+                userMessage = "セキュリティの厳しいサイトなので読み込めません。音声データのみで情報を追加するか、別のURLをお試しください。";
+              } else if (error.response?.status === 404) {
+                userMessage = "指定されたURLのページが見つかりません。URLを確認してください。";
+              } else if (error.code === 'ENOTFOUND' || error.code === 'EAI_AGAIN') {
+                userMessage = "指定されたURLにアクセスできません。URLが正しいか確認してください。";
+              } else if (error.code === 'ETIMEDOUT' || error.code === 'ECONNABORTED') {
+                userMessage = "ページの読み込みがタイムアウトしました。もう一度お試しください。";
+              } else if (error.response?.status >= 500) {
+                userMessage = "相手のサーバーに問題があるようです。時間を置いてからお試しください。";
+              }
+              
               throw new TRPCError({
                 code: "BAD_REQUEST",
-                message: `ホームページの取得に失敗しました: ${error.message}`,
+                message: userMessage,
               });
             }
 
