@@ -11,21 +11,13 @@ import { uploadMiddleware, handleUpload } from "../uploadHandler";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
-    const server = net.createServer();
-    server.listen(port, () => {
-      server.close(() => resolve(true));
-    });
-    server.on("error", () => resolve(false));
+    const tester = net.createServer()
+      .once("error", () => resolve(false))
+      .once("listening", () => {
+        tester.once("close", () => resolve(true)).close();
+      })
+      .listen(port);
   });
-}
-
-async function findAvailablePort(startPort: number = 3000): Promise<number> {
-  for (let port = startPort; port < startPort + 20; port++) {
-    if (await isPortAvailable(port)) {
-      return port;
-    }
-  }
-  throw new Error(`No available port found starting from ${startPort}`);
 }
 
 async function startServer() {
@@ -54,10 +46,21 @@ async function startServer() {
   }
 
   const preferredPort = parseInt(process.env.PORT || "3000");
-  const port = await findAvailablePort(preferredPort);
+  let port = preferredPort;
 
-  if (port !== preferredPort) {
-    console.log(`Port ${preferredPort} is busy, using port ${port} instead`);
+  // In production, always use the assigned PORT. In dev, find an available port.
+  if (process.env.NODE_ENV === "development") {
+    const available = await isPortAvailable(preferredPort);
+    if (!available) {
+      // Try a few alternative ports
+      for (let p = preferredPort + 1; p < preferredPort + 20; p++) {
+        if (await isPortAvailable(p)) {
+          port = p;
+          console.log(`Port ${preferredPort} is busy, using port ${port} instead`);
+          break;
+        }
+      }
+    }
   }
 
   server.listen(port, () => {
