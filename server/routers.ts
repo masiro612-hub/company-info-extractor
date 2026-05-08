@@ -4,11 +4,55 @@ import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router, protectedProcedure } from "./_core/trpc";
 import { z } from "zod";
 import * as db from "./db";
-import { invokeLLM } from "./_core/llm";
-import axios from "axios";
-import * as cheerio from "cheerio";
-import { transcribeAudio } from "./_core/voiceTranscription";
 import { TRPCError } from "@trpc/server";
+import { ENV } from "./_core/env";
+import {
+  getGoogleAuthUrl,
+  exchangeGoogleCode,
+  refreshGoogleToken,
+  listGbpAccounts,
+  listGbpLocations,
+  getGbpLocation,
+  updateGbpLocation as updateGbpLocationApi,
+  listGbpPosts,
+  createGbpPost,
+  deleteGbpPost as deleteGbpPostApi,
+  listGbpReviews,
+  replyToGbpReview,
+  getGbpInsights,
+  listGbpQuestions,
+  answerGbpQuestion,
+  listGbpMedia,
+  createGbpMedia,
+  deleteGbpMedia,
+} from "./_core/googleApi";
+import {
+  getInstagramAuthUrl,
+  exchangeInstagramCode,
+  exchangeForLongLivedToken,
+  getInstagramMedia,
+} from "./_core/instagramApi";
+
+// アクセストークンを取得（必要なら更新）
+async function getValidGoogleToken(userId: string): Promise<string> {
+  const account = await db.getGoogleAccount(userId);
+  if (!account) throw new TRPCError({ code: "UNAUTHORIZED", message: "Googleアカウントが連携されていません" });
+
+  const now = new Date();
+  const expiresAt = account.expiresAt ? new Date(account.expiresAt) : now;
+  if (expiresAt <= new Date(now.getTime() + 5 * 60 * 1000) && account.refreshToken) {
+    const refreshed = await refreshGoogleToken(account.refreshToken);
+    await db.upsertGoogleAccount({
+      userId,
+      accessToken: refreshed.accessToken,
+      expiresAt: refreshed.expiresAt,
+      refreshToken: account.refreshToken,
+    });
+    return refreshed.accessToken;
+  }
+
+  return account.accessToken;
+}
 
 export const appRouter = router({
   system: systemRouter,
@@ -18,411 +62,575 @@ export const appRouter = router({
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
-      return {
-        success: true,
-      } as const;
+      return { success: true } as const;
     }),
   }),
 
-  company: router({
-    // 会社情報を抽出
-    extract: protectedProcedure
-      .input(z.object({ url: z.string().url() }))
-      .mutation(async ({ ctx, input }) => {
-        // ホームページの内容を取得
-        let htmlContent = "";
-        try {
-          const response = await axios.get(input.url, {
-            timeout: 10000,
-            headers: {
-              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            },
-          });
-          htmlContent = response.data;
-        } catch (error) {
-          throw new Error("ホームページの取得に失敗しました");
-        }
-
-        // HTMLからテキストを抽出
-        const $ = cheerio.load(htmlContent);
-        // スクリプトとスタイルを削除
-        $("script").remove();
-        $("style").remove();
-        const textContent = $("body").text().replace(/\s+/g, " ").trim().slice(0, 8000);
-
-        // LLMを使用してホームページから情報を抽出
-        const llmResponse = await invokeLLM({
-          messages: [
-            {
-              role: "system",
-              content: `あなたは会社のホームページから情報を抽出するアシスタントです。
-以下の情報を正確に抽出してください:
-1. 会社名
-2. ジャンル(業種)
-3. 住所
-4. 電話番号
-5. Instagram URL
-6. 特徴や押さえておくべきポイント(複数の項目を改行区切りで)
-
-情報が見つからない場合は、そのフィールドをnullにしてください。`,
-            },
-            {
-              role: "user",
-              content: `以下のホームページのテキストから情報を抽出してください:\n\n${textContent}`,
-            },
-          ],
-          response_format: {
-            type: "json_schema",
-            json_schema: {
-              name: "company_info",
-              strict: true,
-              schema: {
-                type: "object",
-                properties: {
-                  companyName: { 
-                    type: "string",
-                    description: "会社名。見つからない場合は空文字列を返す"
-                  },
-                  genre: { 
-                    type: "string",
-                    description: "ジャンル(業種)。見つからない場合は空文字列を返す"
-                  },
-                  address: { 
-                    type: "string",
-                    description: "住所。見つからない場合は空文字列を返す"
-                  },
-                  phone: { 
-                    type: "string",
-                    description: "電話番号。見つからない場合は空文字列を返す"
-                  },
-                  instagram: { 
-                    type: "string",
-                    description: "Instagram URL。見つからない場合は空文字列を返す"
-                  },
-                  keyPoints: { 
-                    type: "string",
-                    description: "特徴や押さえておくべきポイント。複数の項目を改行区切りで。見つからない場合は空文字列を返す"
-                  },
-                },
-                required: ["companyName", "genre", "address", "phone", "instagram", "keyPoints"],
-                additionalProperties: false,
-              },
-            },
-          },
-        });
-
-        const content = llmResponse.choices[0].message.content;
-        const extractedData = JSON.parse(typeof content === "string" ? content : "{}");
-
-        // 空文字列をnullに変換
-        const toNullIfEmpty = (value: string) => (value && value.trim() !== "" ? value : null);
-
-        // データベースに保存
-        const company = await db.createCompany({
-          url: input.url,
-          companyName: toNullIfEmpty(extractedData.companyName),
-          genre: toNullIfEmpty(extractedData.genre),
-          address: toNullIfEmpty(extractedData.address),
-          phone: toNullIfEmpty(extractedData.phone),
-          instagram: toNullIfEmpty(extractedData.instagram),
-          keyPoints: toNullIfEmpty(extractedData.keyPoints),
-          userId: ctx.user.id,
-          representative: null,
-          media: null,
-          mobile: null,
-          doctorsFile: null,
-          contactedRepresentative: null,
-        });
-
-        return company;
-      }),
-
-    // 会社情報を更新
-    update: protectedProcedure
-      .input(
-        z.object({
-          id: z.string(),
-          companyName: z.string().optional().nullable(),
-          representative: z.string().optional().nullable(),
-          media: z.string().optional().nullable(),
-          genre: z.string().optional().nullable(),
-          address: z.string().optional().nullable(),
-          phone: z.string().optional().nullable(),
-          mobile: z.string().optional().nullable(),
-          instagram: z.string().optional().nullable(),
-          doctorsFile: z.string().optional().nullable(),
-          contactedRepresentative: z.string().optional().nullable(),
-          keyPoints: z.string().optional().nullable(),
-        })
-      )
-      .mutation(async ({ ctx, input }) => {
-        const { id, ...data } = input;
-        return await db.updateCompany(id, data);
-      }),
-
-    // ユーザーの会社情報一覧を取得
-    list: protectedProcedure.query(async ({ ctx }) => {
-      return await db.getUserCompanies(ctx.user.id);
+  // ==================== Google OAuth ====================
+  google: router({
+    getAuthUrl: protectedProcedure.query(({ ctx }) => {
+      const redirectUri = `${ENV.appBaseUrl}/api/google/callback`;
+      const state = Buffer.from(JSON.stringify({ userId: ctx.user.id })).toString("base64");
+      return { url: getGoogleAuthUrl(redirectUri, state) };
     }),
 
-    // 特定の会社情報を取得
-    get: protectedProcedure
-      .input(z.object({ id: z.string() }))
-      .query(async ({ input }) => {
-        return await db.getCompany(input.id);
+    getAccount: protectedProcedure.query(async ({ ctx }) => {
+      return await db.getGoogleAccount(ctx.user.id);
+    }),
+
+    disconnect: protectedProcedure.mutation(async ({ ctx }) => {
+      await db.deleteGoogleAccount(ctx.user.id);
+      return { success: true };
+    }),
+
+    listAccounts: protectedProcedure.query(async ({ ctx }) => {
+      const accessToken = await getValidGoogleToken(ctx.user.id);
+      return await listGbpAccounts(accessToken);
+    }),
+  }),
+
+  // ==================== Instagram OAuth ====================
+  instagram: router({
+    getAuthUrl: protectedProcedure.query(({ ctx }) => {
+      const redirectUri = `${ENV.appBaseUrl}/api/instagram/callback`;
+      const state = Buffer.from(JSON.stringify({ userId: ctx.user.id })).toString("base64");
+      return { url: getInstagramAuthUrl(redirectUri, state) };
+    }),
+
+    getAccount: protectedProcedure.query(async ({ ctx }) => {
+      return await db.getInstagramAccount(ctx.user.id);
+    }),
+
+    disconnect: protectedProcedure.mutation(async ({ ctx }) => {
+      await db.deleteInstagramAccount(ctx.user.id);
+      return { success: true };
+    }),
+
+    // Instagram投稿一覧取得
+    getPosts: protectedProcedure
+      .input(z.object({ limit: z.number().default(20) }))
+      .query(async ({ ctx, input }) => {
+        const account = await db.getInstagramAccount(ctx.user.id);
+        if (!account) throw new TRPCError({ code: "UNAUTHORIZED", message: "Instagramアカウントが連携されていません" });
+        return await getInstagramMedia(account.accessToken, account.instagramUserId, input.limit);
       }),
 
-    // 会社情報を削除
+    // Instagram → GBP 手動同期
+    syncPostToGbp: protectedProcedure
+      .input(z.object({
+        locationId: z.string(),
+        instagramMediaId: z.string(),
+        caption: z.string().optional(),
+        mediaUrl: z.string().optional(),
+        postType: z.enum(["STANDARD", "EVENT", "OFFER"]).default("STANDARD"),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (!location) throw new TRPCError({ code: "NOT_FOUND", message: "店舗が見つかりません" });
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        const alreadySynced = await db.isInstagramPostSynced(input.locationId, input.instagramMediaId);
+        if (alreadySynced) throw new TRPCError({ code: "CONFLICT", message: "この投稿はすでに同期済みです" });
+
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+
+        const postPayload: Parameters<typeof createGbpPost>[2] = {
+          topicType: input.postType,
+          summary: input.caption?.slice(0, 1500),
+        };
+
+        if (input.mediaUrl) {
+          postPayload.media = [{ mediaFormat: "PHOTO", sourceUrl: input.mediaUrl }];
+        }
+
+        let gbpPostId: string | undefined;
+        if (location.gbpLocationId) {
+          const gbpPost = await createGbpPost(accessToken, location.gbpLocationId, postPayload);
+          gbpPostId = gbpPost.name;
+        }
+
+        const post = await db.createGbpPost({
+          locationId: input.locationId,
+          gbpPostId,
+          postType: input.postType,
+          summary: input.caption,
+          mediaUrl: input.mediaUrl,
+          instagramMediaId: input.instagramMediaId,
+          status: gbpPostId ? "published" : "draft",
+          publishedAt: gbpPostId ? new Date() : undefined,
+        });
+
+        await db.markInstagramPostSynced({
+          locationId: input.locationId,
+          instagramMediaId: input.instagramMediaId,
+          gbpPostId: post.id,
+        });
+
+        return post;
+      }),
+  }),
+
+  // ==================== GBP Locations ====================
+  locations: router({
+    list: protectedProcedure.query(async ({ ctx }) => {
+      return await db.getUserGbpLocations(ctx.user.id);
+    }),
+
+    get: protectedProcedure
+      .input(z.object({ id: z.string() }))
+      .query(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.id);
+        if (!location) throw new TRPCError({ code: "NOT_FOUND" });
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+        return location;
+      }),
+
+    create: protectedProcedure
+      .input(z.object({
+        locationName: z.string().min(1),
+        gbpLocationId: z.string().optional(),
+        gbpAccountId: z.string().optional(),
+        address: z.string().optional(),
+        phone: z.string().optional(),
+        website: z.string().optional(),
+        primaryCategory: z.string().optional(),
+        description: z.string().optional(),
+        regularHours: z.string().optional(),
+        lat: z.number().optional(),
+        lng: z.number().optional(),
+        photoUrl: z.string().optional(),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const googleAccount = await db.getGoogleAccount(ctx.user.id);
+        return await db.createGbpLocation({
+          ...input,
+          userId: ctx.user.id,
+          googleAccountId: googleAccount?.id,
+        });
+      }),
+
+    update: protectedProcedure
+      .input(z.object({
+        id: z.string(),
+        locationName: z.string().optional(),
+        address: z.string().optional(),
+        phone: z.string().optional(),
+        website: z.string().optional(),
+        primaryCategory: z.string().optional(),
+        description: z.string().optional(),
+        regularHours: z.string().optional(),
+        specialHours: z.string().optional(),
+        photoUrl: z.string().optional(),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const { id, ...data } = input;
+        const location = await db.getGbpLocation(id);
+        if (!location) throw new TRPCError({ code: "NOT_FOUND" });
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+        return await db.updateGbpLocation(id, data);
+      }),
+
     delete: protectedProcedure
       .input(z.object({ id: z.string() }))
-      .mutation(async ({ input }) => {
-        await db.deleteCompany(input.id);
+      .mutation(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.id);
+        if (!location) throw new TRPCError({ code: "NOT_FOUND" });
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+        await db.deleteGbpLocation(input.id);
         return { success: true };
       }),
 
-    // 会社名をカタカナに変換
-    convertToKatakana: protectedProcedure
-      .input(z.object({ companyName: z.string() }))
-      .mutation(async ({ input }) => {
-        const response = await invokeLLM({
-          messages: [
-            {
-              role: "system",
-              content: "会社名をカタカナに変換してください。株式会社、有限会社などの法人格は省略し、会社名の部分だけをカタカナにしてください。カタカナのみを返してください。",
-            },
-            {
-              role: "user",
-              content: `以下の会社名をカタカナに変換してください：${input.companyName}`,
-            },
-          ],
-        });
+    // GBPから店舗一覧を取得してDBに同期
+    syncFromGoogle: protectedProcedure
+      .input(z.object({ gbpAccountId: z.string() }))
+      .mutation(async ({ ctx, input }) => {
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+        const locations = await listGbpLocations(accessToken, input.gbpAccountId);
+        const synced = [];
 
-        const katakana = response.choices[0].message.content;
-        return { katakana: typeof katakana === "string" ? katakana.trim() : "" };
+        for (const loc of locations) {
+          const address = loc.storefrontAddress
+            ? [
+                loc.storefrontAddress.addressLines?.join(" "),
+                loc.storefrontAddress.locality,
+                loc.storefrontAddress.administrativeArea,
+              ].filter(Boolean).join(", ")
+            : undefined;
+
+          const created = await db.createGbpLocation({
+            userId: ctx.user.id,
+            locationName: loc.title,
+            gbpLocationId: loc.name,
+            gbpAccountId: input.gbpAccountId,
+            address,
+            phone: loc.phoneNumbers?.primaryPhone,
+            website: loc.websiteUri,
+            primaryCategory: loc.categories?.primaryCategory?.displayName,
+            description: loc.profile?.description,
+            regularHours: loc.regularHours ? JSON.stringify(loc.regularHours) : undefined,
+            lat: loc.latlng?.latitude,
+            lng: loc.latlng?.longitude,
+          });
+          synced.push(created);
+        }
+
+        return synced;
       }),
 
-    // URLと音声データの両方から会社情報を抽出
-    extractCombined: protectedProcedure
-      .input(
-        z.object({
-          url: z.string().optional(),
-          audioUrl: z.string().optional(),
-        })
-      )
+    // GBPからリアルタイムで最新情報を取得
+    fetchFromGbp: protectedProcedure
+      .input(z.object({ id: z.string() }))
+      .query(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.id);
+        if (!location?.gbpLocationId) return null;
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+        return await getGbpLocation(accessToken, location.gbpLocationId);
+      }),
+
+    // GBPの店舗設定を更新
+    updateGbpSettings: protectedProcedure
+      .input(z.object({
+        id: z.string(),
+        title: z.string().optional(),
+        description: z.string().optional(),
+        phone: z.string().optional(),
+        website: z.string().optional(),
+        regularHours: z.any().optional(),
+      }))
       .mutation(async ({ ctx, input }) => {
-        let webData = {
-          companyName: "",
-          genre: "",
-          address: "",
-          phone: "",
-          instagram: "",
-          keyPoints: "",
-        };
-        let audioSummary = "";
-        let audioTranscript = "";
+        const location = await db.getGbpLocation(input.id);
+        if (!location?.gbpLocationId) throw new TRPCError({ code: "NOT_FOUND" });
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
 
-        // URLから情報を抽出
-        if (input.url) {
-          let htmlContent = "";
-          try {
-              const response = await axios.get(input.url, {
-                timeout: 30000,
-                headers: {
-                  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-                  "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
-                  "Accept-Encoding": "gzip, deflate, br",
-                  "Connection": "keep-alive",
-                  "Upgrade-Insecure-Requests": "1",
-                },
-                maxRedirects: 5,
-              });
-              htmlContent = response.data;
-            } catch (error: any) {
-              console.error("[Extract] Failed to fetch URL:", error.message);
-              // エラーの種類によって分かりやすいメッセージを返す
-              let userMessage = "ホームページの読み込みに失敗しました。";
-              
-              if (error.response?.status === 403) {
-                userMessage = "セキュリティの厳しいサイトなので読み込めません。音声データのみで情報を追加するか、別のURLをお試しください。";
-              } else if (error.response?.status === 404) {
-                userMessage = "指定されたURLのページが見つかりません。URLを確認してください。";
-              } else if (error.code === 'ENOTFOUND' || error.code === 'EAI_AGAIN') {
-                userMessage = "指定されたURLにアクセスできません。URLが正しいか確認してください。";
-              } else if (error.code === 'ETIMEDOUT' || error.code === 'ECONNABORTED') {
-                userMessage = "ページの読み込みがタイムアウトしました。もう一度お試しください。";
-              } else if (error.response?.status >= 500) {
-                userMessage = "相手のサーバーに問題があるようです。時間を置いてからお試しください。";
-              }
-              
-              throw new TRPCError({
-                code: "BAD_REQUEST",
-                message: userMessage,
-              });
-            }
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+        const updateData: Record<string, unknown> = {};
+        const updateMaskFields: string[] = [];
 
-          const $ = cheerio.load(htmlContent);
-          $("script").remove();
-          $("style").remove();
-          const textContent = $("body").text().replace(/\s+/g, " ").trim().slice(0, 8000);
+        if (input.title) { updateData.title = input.title; updateMaskFields.push("title"); }
+        if (input.description) { updateData.profile = { description: input.description }; updateMaskFields.push("profile.description"); }
+        if (input.phone) { updateData.phoneNumbers = { primaryPhone: input.phone }; updateMaskFields.push("phoneNumbers.primaryPhone"); }
+        if (input.website) { updateData.websiteUri = input.website; updateMaskFields.push("websiteUri"); }
+        if (input.regularHours) { updateData.regularHours = input.regularHours; updateMaskFields.push("regularHours"); }
 
-          const llmResponse = await invokeLLM({
-            messages: [
-              {
-                role: "system",
-                content: `あなたは会社のホームページまたはInstagramページから情報を抽出するアシスタントです。
-以下の情報を正確に抽出してください:
-1. 会社名または店舗名
-2. ジャンル(業種)
-3. 住所
-4. 電話番号
-5. Instagram URL
-6. 特徴や押さえておくべきポイント(複数の項目を改行区切りで)
+        const updated = await updateGbpLocationApi(
+          accessToken,
+          location.gbpLocationId,
+          updateMaskFields.join(","),
+          updateData
+        );
 
-注意事項:
-- InstagramのURLは、ページ内に記載されているものを抽出してください
-- 入力URLが既にInstagramのURLの場合は、そのURLをinstagramフィールドに記録してください
-- 情報が見つからない場合は、そのフィールドを空文字列にしてください。`,
-              },
-              {
-                role: "user",
-                content: `入力URL: ${input.url}\n\n以下のページのテキストから情報を抽出してください:\n\n${textContent}`,
-              },
-            ],
-            response_format: {
-              type: "json_schema",
-              json_schema: {
-                name: "company_info",
-                strict: true,
-                schema: {
-                  type: "object",
-                  properties: {
-                    companyName: {
-                      type: "string",
-                      description: "会社名。見つからない場合は空文字列を返す",
-                    },
-                    genre: {
-                      type: "string",
-                      description: "ジャンル(業種)。見つからない場合は空文字列を返す",
-                    },
-                    address: {
-                      type: "string",
-                      description: "住所。見つからない場合は空文字列を返す",
-                    },
-                    phone: {
-                      type: "string",
-                      description: "電話番号。見つからない場合は空文字列を返す",
-                    },
-                    instagram: {
-                      type: "string",
-                      description: "Instagram URL。見つからない場合は空文字列を返す",
-                    },
-                    keyPoints: {
-                      type: "string",
-                      description:
-                        "特徴や押さえておくべきポイント。複数の項目を改行区切りで。見つからない場合は空文字列を返す",
-                    },
-                  },
-                  required: ["companyName", "genre", "address", "phone", "instagram", "keyPoints"],
-                  additionalProperties: false,
-                },
-              },
-            },
-          });
-
-          const content = llmResponse.choices[0].message.content;
-          webData = JSON.parse(typeof content === "string" ? content : "{}");
-        }
-
-        // 音声データから情報を抽出
-        if (input.audioUrl) {
-          console.log("[Audio Transcription] Starting transcription for URL:", input.audioUrl);
-          const transcriptionResult = await transcribeAudio({
-            audioUrl: input.audioUrl,
-            language: "ja",
-            prompt: "電話での会話を文字起こししてください",
-          });
-          console.log("[Audio Transcription] Result:", "error" in transcriptionResult ? transcriptionResult : "Success");
-
-          if ("error" in transcriptionResult) {
-            const errorDetails = transcriptionResult.details ? ` - ${transcriptionResult.details}` : "";
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message: `${transcriptionResult.error}${errorDetails}`,
-            });
-          }
-
-          audioTranscript = transcriptionResult.text;
-
-          // 音声から概要を抽出
-          const summaryResponse = await invokeLLM({
-            messages: [
-              {
-                role: "system",
-                content: `あなたは電話での会話から重要な情報を抽出するアシスタントです。
-以下の項目について箇条書きでまとめてください。
-
-出力形式：
-・雑誌を知ってたかどうか
-・全国誌の話を聞いたことがあるか
-・自分が褒めたポイントと、その時の相手の反応
-・メリットを伝えたかどうかと、その時の相手の反応
-・費用は何を伝えたか
-
-注意事項：
-- Markdown記法（**、##など）を使わないでください
-- 「・」で始まる箇条書き形式で出力してください
-- 情報がない場合はその項目を省略してください
-- 簡潔で読みやすい文章にしてください`,
-              },
-              {
-                role: "user",
-                content: `以下の電話での会話から概要を抽出してください:\n\n${audioTranscript}`,
-              },
-            ],
-          });
-
-          const summaryContent = summaryResponse.choices[0].message.content;
-          audioSummary = typeof summaryContent === "string" ? summaryContent : "";
-        }
-
-        // 空文字列をnullに変換
-        const toNullIfEmpty = (value: string) => (value && value.trim() !== "" ? value : null);
-
-        // keyPointsを結合
-        let combinedKeyPoints = "";
-        if (webData.keyPoints) {
-          combinedKeyPoints += webData.keyPoints;
-        }
-        if (audioSummary || audioTranscript) {
-          if (combinedKeyPoints) combinedKeyPoints += "\n\n";
-          if (audioSummary) {
-            combinedKeyPoints += `【概要】\n${audioSummary}`;
-          }
-          if (audioTranscript) {
-            if (audioSummary) combinedKeyPoints += "\n\n";
-            combinedKeyPoints += `【通話内容書き起こし】\n${audioTranscript}`;
-          }
-        }
-
-        // データベースに保存
-        const company = await db.createCompany({
-          url: input.url || "",
-          companyName: toNullIfEmpty(webData.companyName),
-          genre: toNullIfEmpty(webData.genre),
-          address: toNullIfEmpty(webData.address),
-          phone: toNullIfEmpty(webData.phone),
-          instagram: toNullIfEmpty(webData.instagram),
-          keyPoints: toNullIfEmpty(combinedKeyPoints),
-          userId: ctx.user.id,
-          representative: null,
-          media: null,
-          mobile: null,
-          doctorsFile: null,
-          contactedRepresentative: null,
+        // ローカルDBも更新
+        await db.updateGbpLocation(input.id, {
+          locationName: input.title ?? location.locationName,
+          description: input.description,
+          phone: input.phone,
+          website: input.website,
+          regularHours: input.regularHours ? JSON.stringify(input.regularHours) : undefined,
         });
 
-        return company;
+        return updated;
+      }),
+  }),
+
+  // ==================== GBP Posts ====================
+  posts: router({
+    list: protectedProcedure
+      .input(z.object({ locationId: z.string() }))
+      .query(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (location?.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+        return await db.getLocationPosts(input.locationId);
+      }),
+
+    listFromGbp: protectedProcedure
+      .input(z.object({ locationId: z.string() }))
+      .query(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (!location?.gbpLocationId) return [];
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+        return await listGbpPosts(accessToken, location.gbpLocationId);
+      }),
+
+    create: protectedProcedure
+      .input(z.object({
+        locationId: z.string(),
+        postType: z.enum(["STANDARD", "EVENT", "OFFER", "ALERT"]).default("STANDARD"),
+        summary: z.string().optional(),
+        mediaUrl: z.string().optional(),
+        callToActionType: z.string().optional(),
+        callToActionUrl: z.string().optional(),
+        eventTitle: z.string().optional(),
+        eventStartDate: z.string().optional(),
+        eventEndDate: z.string().optional(),
+        offerTitle: z.string().optional(),
+        offerCouponCode: z.string().optional(),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (!location) throw new TRPCError({ code: "NOT_FOUND" });
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        const { locationId, ...postData } = input;
+
+        // GBPに実際に投稿
+        let gbpPostId: string | undefined;
+        if (location.gbpLocationId) {
+          const accessToken = await getValidGoogleToken(ctx.user.id);
+          const payload: Parameters<typeof createGbpPost>[2] = {
+            topicType: input.postType,
+            summary: input.summary,
+          };
+
+          if (input.mediaUrl) {
+            payload.media = [{ mediaFormat: "PHOTO", sourceUrl: input.mediaUrl }];
+          }
+
+          if (input.callToActionType && input.callToActionUrl) {
+            payload.callToAction = { actionType: input.callToActionType, url: input.callToActionUrl };
+          }
+
+          const gbpPost = await createGbpPost(accessToken, location.gbpLocationId, payload);
+          gbpPostId = gbpPost.name;
+        }
+
+        return await db.createGbpPost({
+          locationId,
+          ...postData,
+          gbpPostId,
+          status: gbpPostId ? "published" : "draft",
+          publishedAt: gbpPostId ? new Date() : undefined,
+        });
+      }),
+
+    delete: protectedProcedure
+      .input(z.object({ id: z.string() }))
+      .mutation(async ({ ctx, input }) => {
+        const posts = await db.getLocationPosts(""); // need to get post by id
+        // get post directly
+        const db2 = await db.getDb();
+        if (!db2) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+
+        const { gbpPosts: postsTable } = await import("../drizzle/schema");
+        const { eq } = await import("drizzle-orm");
+        const post = await db2.select().from(postsTable).where(eq(postsTable.id, input.id)).limit(1);
+
+        if (!post[0]) throw new TRPCError({ code: "NOT_FOUND" });
+
+        const location = await db.getGbpLocation(post[0].locationId);
+        if (location?.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        // GBPから削除
+        if (post[0].gbpPostId && location?.gbpLocationId) {
+          const accessToken = await getValidGoogleToken(ctx.user.id);
+          await deleteGbpPostApi(accessToken, post[0].gbpPostId);
+        }
+
+        await db.deleteGbpPostById(input.id);
+        return { success: true };
+      }),
+  }),
+
+  // ==================== GBP Reviews ====================
+  reviews: router({
+    list: protectedProcedure
+      .input(z.object({ locationId: z.string() }))
+      .query(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (location?.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+        return await db.getLocationReviews(input.locationId);
+      }),
+
+    sync: protectedProcedure
+      .input(z.object({ locationId: z.string() }))
+      .mutation(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (!location?.gbpLocationId) throw new TRPCError({ code: "NOT_FOUND" });
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+        const data = await listGbpReviews(accessToken, location.gbpLocationId);
+        const reviews = data.reviews ?? [];
+
+        for (const review of reviews) {
+          const starMap: Record<string, "ONE" | "TWO" | "THREE" | "FOUR" | "FIVE"> = {
+            ONE: "ONE", TWO: "TWO", THREE: "THREE", FOUR: "FOUR", FIVE: "FIVE",
+          };
+          await db.upsertGbpReview({
+            locationId: input.locationId,
+            gbpReviewId: review.name,
+            reviewerName: review.reviewer?.displayName,
+            reviewerPhotoUrl: review.reviewer?.profilePhotoUrl,
+            starRating: starMap[review.starRating] ?? "FIVE",
+            comment: review.comment,
+            replyText: review.reviewReply?.comment,
+            replyUpdatedAt: review.reviewReply?.updateTime ? new Date(review.reviewReply.updateTime) : undefined,
+            createTime: review.createTime ? new Date(review.createTime) : undefined,
+            updateTime: review.updateTime ? new Date(review.updateTime) : undefined,
+          });
+        }
+
+        return { synced: reviews.length };
+      }),
+
+    reply: protectedProcedure
+      .input(z.object({
+        reviewId: z.string(),
+        comment: z.string().min(1),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const db2 = await db.getDb();
+        if (!db2) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+
+        const { gbpReviews: reviewsTable } = await import("../drizzle/schema");
+        const { eq } = await import("drizzle-orm");
+        const review = await db2.select().from(reviewsTable).where(eq(reviewsTable.id, input.reviewId)).limit(1);
+        if (!review[0]) throw new TRPCError({ code: "NOT_FOUND" });
+
+        const location = await db.getGbpLocation(review[0].locationId);
+        if (location?.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        if (review[0].gbpReviewId) {
+          const accessToken = await getValidGoogleToken(ctx.user.id);
+          await replyToGbpReview(accessToken, review[0].gbpReviewId, input.comment);
+        }
+
+        await db.updateReviewReply(input.reviewId, input.comment);
+        return { success: true };
+      }),
+  }),
+
+  // ==================== Insights ====================
+  insights: router({
+    get: protectedProcedure
+      .input(z.object({
+        locationId: z.string(),
+        year: z.number(),
+        month: z.number(),
+      }))
+      .query(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (!location?.gbpLocationId) throw new TRPCError({ code: "NOT_FOUND" });
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+
+        // 今年のデータ
+        const currentStart = { year: input.year, month: input.month, day: 1 };
+        const lastDayOfMonth = new Date(input.year, input.month, 0).getDate();
+        const currentEnd = { year: input.year, month: input.month, day: lastDayOfMonth };
+
+        // 前年同月のデータ
+        const prevStart = { year: input.year - 1, month: input.month, day: 1 };
+        const prevEnd = { year: input.year - 1, month: input.month, day: lastDayOfMonth };
+
+        const [current, previous] = await Promise.all([
+          getGbpInsights(accessToken, location.gbpLocationId, currentStart, currentEnd),
+          getGbpInsights(accessToken, location.gbpLocationId, prevStart, prevEnd),
+        ]);
+
+        return { current, previous };
+      }),
+  }),
+
+  // ==================== Q&A ====================
+  questions: router({
+    list: protectedProcedure
+      .input(z.object({ locationId: z.string() }))
+      .query(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (!location?.gbpLocationId) return { questions: [] };
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+        return await listGbpQuestions(accessToken, location.gbpLocationId);
+      }),
+
+    answer: protectedProcedure
+      .input(z.object({ locationId: z.string(), questionName: z.string(), text: z.string() }))
+      .mutation(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (!location?.gbpLocationId) throw new TRPCError({ code: "NOT_FOUND" });
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+        return await answerGbpQuestion(accessToken, input.questionName, input.text);
+      }),
+  }),
+
+  // ==================== Photos ====================
+  photos: router({
+    list: protectedProcedure
+      .input(z.object({ locationId: z.string() }))
+      .query(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (!location?.gbpLocationId) return [];
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+        return await listGbpMedia(accessToken, location.gbpLocationId);
+      }),
+
+    upload: protectedProcedure
+      .input(z.object({
+        locationId: z.string(),
+        sourceUrl: z.string().url(),
+        category: z.string().default("ADDITIONAL"),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (!location?.gbpLocationId) throw new TRPCError({ code: "NOT_FOUND" });
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+        return await createGbpMedia(accessToken, location.gbpLocationId, "PHOTO", input.sourceUrl, input.category);
+      }),
+
+    delete: protectedProcedure
+      .input(z.object({ locationId: z.string(), mediaName: z.string() }))
+      .mutation(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (!location?.gbpLocationId) throw new TRPCError({ code: "NOT_FOUND" });
+        if (location.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        const accessToken = await getValidGoogleToken(ctx.user.id);
+        await deleteGbpMedia(accessToken, input.mediaName);
+        return { success: true };
+      }),
+  }),
+
+  // ==================== Instagram Sync Settings ====================
+  syncSettings: router({
+    get: protectedProcedure
+      .input(z.object({ locationId: z.string() }))
+      .query(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (location?.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+        return await db.getOrCreateSyncSettings(input.locationId);
+      }),
+
+    update: protectedProcedure
+      .input(z.object({
+        locationId: z.string(),
+        autoSync: z.boolean().optional(),
+        postType: z.enum(["STANDARD", "EVENT", "OFFER"]).optional(),
+        addHashtags: z.boolean().optional(),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const location = await db.getGbpLocation(input.locationId);
+        if (location?.userId !== ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+
+        const { locationId, ...data } = input;
+        const igAccount = await db.getInstagramAccount(ctx.user.id);
+
+        await db.updateSyncSettings(locationId, {
+          ...data,
+          instagramAccountId: igAccount?.id,
+        });
+
+        return await db.getOrCreateSyncSettings(locationId);
       }),
   }),
 });
